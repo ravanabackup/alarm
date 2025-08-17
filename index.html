@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PWA Alarm Clock</title>
+    <!-- Use Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Use a custom font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+    </style>
+    <!-- Manifest for PWA functionality -->
+    <link rel="manifest" href="/manifest.json">
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen p-4">
+
+    <!-- Main Container -->
+    <div class="bg-white p-8 rounded-2xl shadow-lg w-full max-w-md">
+        <h1 class="text-3xl font-bold text-center text-gray-800 mb-6">Alarm Clock PWA</h1>
+
+        <!-- Alarm Setting Form -->
+        <form id="alarmForm" class="space-y-4 mb-8">
+            <div class="flex flex-col sm:flex-row items-center sm:space-x-4 space-y-4 sm:space-y-0">
+                <input type="time" id="alarmTime" required class="flex-1 p-3 rounded-xl border border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors">
+                <input type="text" id="alarmMessage" placeholder="Alarm label (e.g., 'Wake up')" class="flex-1 p-3 rounded-xl border border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors">
+            </div>
+            <button type="submit" class="w-full bg-indigo-600 text-white font-semibold p-3 rounded-xl shadow-md hover:bg-indigo-700 transition-colors">Set Alarm</button>
+        </form>
+
+        <!-- Alarm List -->
+        <div>
+            <h2 class="text-xl font-bold text-gray-700 mb-4">Current Alarms</h2>
+            <ul id="alarmList" class="space-y-3">
+                <!-- Alarms will be dynamically inserted here -->
+            </ul>
+        </div>
+    </div>
+
+    <!-- Alarm sound element (hidden) -->
+    <audio id="alarmAudio" loop>
+        <!-- A simple sound file URL for the alarm -->
+        <source src="https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3" type="audio/mpeg">
+    </audio>
+
+    <!-- Modal for showing messages/stopping alarms -->
+    <div id="modal" class="hidden fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center p-4">
+        <div class="bg-white p-6 rounded-2xl shadow-2xl text-center max-w-xs">
+            <h3 id="modalMessage" class="text-2xl font-bold text-gray-800 mb-4"></h3>
+            <button id="stopAlarmBtn" class="bg-red-500 text-white font-semibold p-3 rounded-xl hover:bg-red-600 transition-colors">Stop Alarm</button>
+        </div>
+    </div>
+
+    <!-- JavaScript for app logic -->
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const alarmForm = document.getElementById('alarmForm');
+            const alarmTimeInput = document.getElementById('alarmTime');
+            const alarmMessageInput = document.getElementById('alarmMessage');
+            const alarmList = document.getElementById('alarmList');
+            const alarmAudio = document.getElementById('alarmAudio');
+            const modal = document.getElementById('modal');
+            const modalMessage = document.getElementById('modalMessage');
+            const stopAlarmBtn = document.getElementById('stopAlarmBtn');
+
+            // --- PWA Setup ---
+            // Register the service worker, but only if running on a proper web server
+            if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+                window.addEventListener('load', () => {
+                    navigator.serviceWorker.register('/service-worker.js')
+                        .then(registration => {
+                            console.log('Service Worker registered with scope:', registration.scope);
+                        })
+                        .catch(err => {
+                            console.error('Service Worker registration failed:', err);
+                        });
+                });
+            } else {
+                console.log('Service Worker registration skipped. This feature requires a web server (http/https).');
+            }
+
+            // Request Notification permission
+            if ('Notification' in window) {
+                Notification.requestPermission().then(permission => {
+                    if (permission === 'granted') {
+                        console.log('Notification permission granted.');
+                    } else {
+                        console.log('Notification permission denied.');
+                    }
+                });
+            }
+
+            // --- Alarm Management ---
+            let alarms = JSON.parse(localStorage.getItem('alarms')) || [];
+            let activeAlarmId = null;
+
+            // Function to save alarms to localStorage
+            const saveAlarms = () => {
+                localStorage.setItem('alarms', JSON.stringify(alarms));
+            };
+
+            // Function to render the list of alarms
+            const renderAlarms = () => {
+                alarmList.innerHTML = '';
+                if (alarms.length === 0) {
+                    alarmList.innerHTML = '<li class="text-center text-gray-500">No alarms set.</li>';
+                    return;
+                }
+                alarms.sort((a, b) => {
+                    const timeA = new Date(`2000/01/01 ${a.time}`);
+                    const timeB = new Date(`2000/01/01 ${b.time}`);
+                    return timeA - timeB;
+                });
+                alarms.forEach(alarm => {
+                    const li = document.createElement('li');
+                    li.classList.add('flex', 'items-center', 'justify-between', 'p-3', 'bg-gray-50', 'rounded-xl', 'shadow-sm');
+                    li.innerHTML = `
+                        <div>
+                            <span class="text-lg font-semibold text-gray-800">${alarm.time}</span>
+                            <p class="text-sm text-gray-600">${alarm.message}</p>
+                        </div>
+                        <button data-id="${alarm.id}" class="delete-btn text-red-500 hover:text-red-700 transition-colors font-bold">
+                            &times;
+                        </button>
+                    `;
+                    alarmList.appendChild(li);
+                });
+            };
+
+            // Initial render of alarms
+            renderAlarms();
+
+            // Function to check and trigger alarms
+            const checkAlarms = () => {
+                const now = new Date();
+                const nowTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+                
+                alarms.forEach(alarm => {
+                    if (alarm.time === nowTime && activeAlarmId !== alarm.id) {
+                        // Alarm matches current time
+                        activeAlarmId = alarm.id;
+                        try {
+                            alarmAudio.play();
+                            showModal(alarm.message || 'Alarm!');
+                            // Show a notification if permission is granted
+                            if (Notification.permission === 'granted') {
+                                new Notification('Alarm Triggered', {
+                                    body: alarm.message || 'Your alarm is going off!',
+                                    icon: '/icons/icon-512x512.png' // Use a PWA icon
+                                });
+                            }
+                        } catch (e) {
+                            console.error('Error playing audio or showing notification:', e);
+                            showModal(alarm.message || 'Alarm!');
+                        }
+                    }
+                });
+            };
+
+            // Check for alarms every second
+            setInterval(checkAlarms, 1000);
+
+            // --- Event Listeners ---
+            alarmForm.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const newAlarm = {
+                    id: Date.now(),
+                    time: alarmTimeInput.value,
+                    message: alarmMessageInput.value || 'Alarm',
+                    set: true
+                };
+                alarms.push(newAlarm);
+                saveAlarms();
+                renderAlarms();
+                alarmTimeInput.value = '';
+                alarmMessageInput.value = '';
+            });
+
+            alarmList.addEventListener('click', (e) => {
+                if (e.target.classList.contains('delete-btn')) {
+                    const id = parseInt(e.target.dataset.id);
+                    alarms = alarms.filter(alarm => alarm.id !== id);
+                    saveAlarms();
+                    renderAlarms();
+                }
+            });
+
+            stopAlarmBtn.addEventListener('click', () => {
+                alarmAudio.pause();
+                alarmAudio.currentTime = 0;
+                hideModal();
+                // Find and remove the triggered alarm
+                alarms = alarms.filter(alarm => alarm.id !== activeAlarmId);
+                activeAlarmId = null;
+                saveAlarms();
+                renderAlarms();
+            });
+
+            // --- Modal Functions ---
+            const showModal = (message) => {
+                modalMessage.textContent = message;
+                modal.classList.remove('hidden');
+            };
+
+            const hideModal = () => {
+                modal.classList.add('hidden');
+            };
+        });
+
+        // --- PWA Files to be saved separately ---
+        /*
+        // Save this content as 'manifest.json' in the same directory
+        {
+            "name": "PWA Alarm Clock",
+            "short_name": "Alarm PWA",
+            "start_url": ".",
+            "display": "standalone",
+            "background_color": "#ffffff",
+            "theme_color": "#4f46e5",
+            "icons": [
+                {
+                    "src": "icons/icon-192x192.png",
+                    "sizes": "192x192",
+                    "type": "image/png"
+                },
+                {
+                    "src": "icons/icon-512x512.png",
+                    "sizes": "512x512",
+                    "type": "image/png"
+                }
+            ]
+        }
+        */
+
+        /*
+        // Save this content as 'service-worker.js' in the same directory
+        const CACHE_NAME = 'alarm-pwa-cache-v1';
+        const urlsToCache = [
+            '/',
+            '/index.html',
+            '/manifest.json',
+            'https://cdn.tailwindcss.com',
+            'https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap',
+            'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3'
+        ];
+
+        self.addEventListener('install', (event) => {
+            event.waitUntil(
+                caches.open(CACHE_NAME)
+                    .then((cache) => {
+                        console.log('Opened cache');
+                        return cache.addAll(urlsToCache);
+                    })
+            );
+        });
+
+        self.addEventListener('fetch', (event) => {
+            event.respondWith(
+                caches.match(event.request)
+                    .then((response) => {
+                        // Cache hit - return response
+                        if (response) {
+                            return response;
+                        }
+                        return fetch(event.request);
+                    })
+            );
+        });
+        */
+    </script>
+</body>
+</html>
